@@ -14,6 +14,8 @@
  *   - Gửi mail dùng lại lõi gửi mail của plugin, kênh theo chi nhánh: portal Viettel (bật ở THUE03 / cụm) → gửi tới email khách gõ;
  *     không → kênh mail website (SMTP). Kênh "viettel" (Viettel tự gửi tới email TRÊN hoá đơn) không gửi được tới email khách gõ
  *     → báo khách tải PDF. Tối đa 5 lần gửi / đơn / giờ.
+ *   - IP khách: REMOTE_ADDR; website sau Cloudflare khai define('TGS_VIETTEL_BEHIND_CLOUDFLARE', true) trong wp-config thì lấy
+ *     header CF-Connecting-IP (không khai thì bỏ qua header, chống giả mạo). Hoàng chốt 01/12.
  *
  * Trang:  GET  /hoa-don/?d=<mã>                       (dựng thẳng, không qua theme; noindex, không cache)
  * REST:   POST /wp-json/tgs-viettel/v1/hoa-don/tra-cuu  { d, tong }         → trạng thái hoá đơn
@@ -48,6 +50,9 @@ final class TGS_Viettel_Invoice_Self_Lookup
 
     /** Phiếu bán đang được trang này thao tác sau khi đã xác thực (0 = không). */
     private static $acting_sale = 0;
+
+    /** Test: ép bật / tắt "sau Cloudflare" (null = đọc hằng TGS_VIETTEL_BEHIND_CLOUDFLARE). */
+    public static $behind_cloudflare = null;
 
     /** Test: thay hàm gọi lõi PDF / mail (callable($what, $sale_ledger_id, $email) → array|WP_Error). */
     public static $service = null;
@@ -285,10 +290,29 @@ final class TGS_Viettel_Invoice_Self_Lookup
         return (string) get_current_blog_id();
     }
 
-    /** IP khách: REMOTE_ADDR (không tin header tự khai). Máy chủ sau proxy tin cậy thì đổi qua filter. */
+    /** Website đứng sau Cloudflare? Hoàng chốt 01/12: bật bằng define('TGS_VIETTEL_BEHIND_CLOUDFLARE', true) trong wp-config. */
+    public static function behind_cloudflare()
+    {
+        if (self::$behind_cloudflare !== null) {
+            return (bool) self::$behind_cloudflare;
+        }
+        return defined('TGS_VIETTEL_BEHIND_CLOUDFLARE') && TGS_VIETTEL_BEHIND_CLOUDFLARE;
+    }
+
+    /**
+     * IP khách. Mặc định REMOTE_ADDR — KHÔNG tin header tự khai (ai cũng giả được để né giới hạn lượt).
+     * Chỉ khi website khai đang sau Cloudflare (behind_cloudflare) mới lấy header CF-Connecting-IP (IP hợp lệ; sai → REMOTE_ADDR).
+     * Vẫn đổi được qua filter tgs_viettel_self_lookup_client_ip.
+     */
     public static function client_ip()
     {
         $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+        if (self::behind_cloudflare()) {
+            $cf = trim((string) ($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''));
+            if ($cf !== '' && filter_var($cf, FILTER_VALIDATE_IP)) {
+                $ip = $cf;
+            }
+        }
         $ip = (string) apply_filters('tgs_viettel_self_lookup_client_ip', $ip);
         return filter_var($ip, FILTER_VALIDATE_IP) ? $ip : '0.0.0.0';
     }

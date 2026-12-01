@@ -28,6 +28,23 @@ check('tổng tiền rỗng → null', $L::parse_amount('abc') === null);
 check('đường dẫn trang', $L::page_url() === home_url('/hoa-don/'));
 check('ngoài lời gọi đã xác thực: không có quyền máy bán', $L::acting_sale() === 0);
 
+// IP khách: header CF-Connecting-IP chỉ dùng khi website khai đang sau Cloudflare (Hoàng chốt 01/12).
+$_SERVER['REMOTE_ADDR'] = '198.51.100.20'; $_SERVER['HTTP_CF_CONNECTING_IP'] = '203.0.113.99';
+$L::$behind_cloudflare = false;
+check('không khai Cloudflare: bỏ qua header CF (chống giả mạo)', $L::client_ip() === '198.51.100.20');
+$L::$behind_cloudflare = null;
+check('mặc định (không define hằng): bỏ qua header CF', defined('TGS_VIETTEL_BEHIND_CLOUDFLARE') ? true : $L::client_ip() === '198.51.100.20');
+$L::$behind_cloudflare = true;
+check('khai Cloudflare: lấy IP từ CF-Connecting-IP', $L::client_ip() === '203.0.113.99');
+$_SERVER['HTTP_CF_CONNECTING_IP'] = 'không-phải-ip';
+check('khai Cloudflare, header sai: về REMOTE_ADDR', $L::client_ip() === '198.51.100.20');
+unset($_SERVER['HTTP_CF_CONNECTING_IP']);
+check('khai Cloudflare, thiếu header: về REMOTE_ADDR', $L::client_ip() === '198.51.100.20');
+add_filter('tgs_viettel_self_lookup_client_ip', $f = function () { return '192.0.2.5'; });
+check('filter vẫn đổi được IP', $L::client_ip() === '192.0.2.5');
+remove_filter('tgs_viettel_self_lookup_client_ip', $f);
+$L::$behind_cloudflare = null;
+
 // ── phiếu bán thật trên blog ──
 global $wpdb;
 $p = $wpdb->prefix;
