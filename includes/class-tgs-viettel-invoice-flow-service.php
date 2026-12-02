@@ -1012,6 +1012,38 @@ class TGS_Viettel_Invoice_Flow_Service
         return $buyer;
     }
 
+    /**
+     * [2026-12-02 11:45 AM Võ Hoàng] NT-BH-079 — loại bán của phiếu bán: 'wholesale' khi meta phiếu có sale_type = wholesale (bản sao phiếu bán
+     * kế toán lập — cầu nối ghi theo ô Loại bán của BH10), còn lại 'retail' (đơn máy bán, phiếu cũ).
+     */
+    public static function sale_type_of($meta_id)
+    {
+        global $wpdb;
+        $meta_id = intval($meta_id);
+        if ($meta_id <= 0 || !defined('TGS_TABLE_LOCAL_LEDGER_META')) {
+            return 'retail';
+        }
+        $raw = $wpdb->get_var($wpdb->prepare(
+            'SELECT local_ledger_meta_value FROM ' . TGS_TABLE_LOCAL_LEDGER_META . ' WHERE local_ledger_meta_id = %d LIMIT 1',
+            $meta_id
+        ));
+        $meta = json_decode((string) $raw, true);
+        return is_array($meta) && ($meta['sale_type'] ?? '') === 'wholesale' ? 'wholesale' : 'retail';
+    }
+
+    /**
+     * [2026-12-02 11:45 AM Võ Hoàng] NT-BH-079 — ký hiệu hoá đơn: phiếu Bán buôn dùng ký hiệu bán buôn (THUE03, kéo từ kế toán) nếu có; không có
+     * thì ký hiệu chung như cũ. Cùng mẫu số.
+     */
+    public static function invoice_series_for(array $settings, $sale_type)
+    {
+        $chung = !empty($settings['default_invoice_series']) ? (string) $settings['default_invoice_series'] : 'K23TXM';
+        if ($sale_type === 'wholesale' && trim((string) ($settings['wholesale_invoice_series'] ?? '')) !== '') {
+            return trim((string) $settings['wholesale_invoice_series']);
+        }
+        return $chung;
+    }
+
     /** Bản công khai của saved_invoice_buyer() cho màn review gọi vào */
     public static function public_saved_invoice_buyer($sale_ledger_id, $meta_id)
     {
@@ -1177,6 +1209,8 @@ class TGS_Viettel_Invoice_Flow_Service
          * trị — không còn phụ thuộc vào việc nhân viên có gõ lại hay không.
          */
         $saved_buyer = self::saved_invoice_buyer($sale_ledger_id, $sale['local_ledger_meta_id'] ?? 0);
+        // [2026-12-02 11:45 AM Võ Hoàng] NT-BH-079 — loại bán của phiếu (bản sao phiếu kế toán lập mang sale_type) → chọn ký hiệu hoá đơn bán buôn
+        $sale_type = self::sale_type_of($sale['local_ledger_meta_id'] ?? 0);
         // Lấy danh sách item_id từ cột JSON của phiếu bán hàng
         $item_ids_json = $sale['local_ledger_item_id'] ?? '';
         $item_ids = is_string($item_ids_json) ? json_decode($item_ids_json, true) : [];
@@ -1415,6 +1449,7 @@ class TGS_Viettel_Invoice_Flow_Service
                 'blog_id' => get_current_blog_id(),
                 'sale_ledger_id' => intval($sale['local_ledger_id']),
                 'sale_code' => (string) ($sale['local_ledger_code'] ?? ''),
+                'sale_type' => $sale_type,
                 // Người mua đã chốt ở màn review thắng khách mặc định của đơn
                 'customer' => array_merge([
                     'customer_name' => (string) ($person['local_ledger_person_name'] ?? 'Khách lẻ'),
@@ -1630,6 +1665,7 @@ class TGS_Viettel_Invoice_Flow_Service
                 'blog_id' => intval($source_payload['blog_id'] ?? get_current_blog_id()),
                 'sale_ledger_id' => intval($source_payload['sale_ledger_id'] ?? 0),
                 'sale_code' => (string) ($source_payload['sale_code'] ?? ''),
+                'sale_type' => (string) ($source_payload['sale_type'] ?? 'retail'),
                 'customer' => isset($source_payload['customer']) && is_array($source_payload['customer']) ? $source_payload['customer'] : [],
                 'contains_under24_main_item' => !empty($under24_main_skus) ? 1 : 0,
                 'under24_main_sku_list' => array_keys($under24_main_skus),
@@ -1916,7 +1952,7 @@ class TGS_Viettel_Invoice_Flow_Service
             'generalInvoiceInfo' => [
                 'invoiceType' => '1',
                 'templateCode' => !empty($settings['default_template_code']) ? $settings['default_template_code'] : '1/770',
-                'invoiceSeries' => !empty($settings['default_invoice_series']) ? $settings['default_invoice_series'] : 'K23TXM',
+                'invoiceSeries' => self::invoice_series_for($settings, (string) ($filtered_payload['sale_type'] ?? 'retail')),
                 'currencyCode' => 'VND',
                 'exchangeRate' => 1,
                 'adjustmentType' => '1',

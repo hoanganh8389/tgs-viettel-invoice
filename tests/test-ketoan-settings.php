@@ -25,6 +25,7 @@ $row = [
     'mst' => '0100109106', 'tenPhapLy' => 'Công ty thử S-HD-4', 'diaChi' => 'Phú Thọ', 'dienThoai' => '0210000000',
     'apiBaseUrl' => 'https://vinvoice.test/services/einvoiceapplication/api', 'authMode' => 'basic', 'username' => 'shd4-user', 'sslVerify' => false,
     'templateCode' => '1/002', 'invoiceSeries' => 'C25TLT', 'templateFrom' => 'chi-nhanh', 'seriesFrom' => 'chi-nhanh',
+    'invoiceSeriesWholesale' => 'C25TBB', 'wholesaleSeriesFrom' => 'so',
     'paymentMethod' => 'TM/CK', 'autoEnabled' => false, 'autoMode' => 'draft',
     'portalEnabled' => true, 'portalAccount' => '0100109106-001_QT', 'portalSupplierId' => '102668',
 ];
@@ -50,6 +51,12 @@ try {
     check('ô thường lấy theo kế toán', $o['company_name'] === 'Công ty thử S-HD-4' && $o['supplier_tax_code'] === '0100109106'
         && $o['api_base_url'] === $row['apiBaseUrl'] && $o['username'] === 'shd4-user' && $o['default_template_code'] === '1/002'
         && $o['default_invoice_series'] === 'C25TLT' && $o['auto_mode'] === 'draft', wp_json_encode($o, JSON_UNESCAPED_UNICODE));
+    // [2026-12-02 11:45 AM Võ Hoàng] NT-BH-079 — ký hiệu bán buôn kéo từ kế toán; phiếu Bán buôn dùng, phiếu lẻ giữ ký hiệu chung
+    check('NT-BH-079 ký hiệu bán buôn kéo về', ($o['wholesale_invoice_series'] ?? '') === 'C25TBB', wp_json_encode($o, JSON_UNESCAPED_UNICODE));
+    $F = 'TGS_Viettel_Invoice_Flow_Service';
+    check('NT-BH-079 phiếu Bán buôn → C25TBB; phiếu lẻ → C25TLT; chưa khai bán buôn → ký hiệu chung',
+        $F::invoice_series_for($o, 'wholesale') === 'C25TBB' && $F::invoice_series_for($o, 'retail') === 'C25TLT'
+        && $F::invoice_series_for(['default_invoice_series' => 'C25TLT', 'wholesale_invoice_series' => ''], 'wholesale') === 'C25TLT');
     check('cờ đúng kiểu 0/1', $o['verify_ssl'] === 0 && $o['auto_enabled'] === 0 && $o['portal_enabled'] === 1);
     check('portal: tài khoản + supplier từ kế toán', $o['portal_username'] === '0100109106-001_QT' && $o['portal_supplier_id'] === '102668');
     check('mật khẩu / token / mật khẩu portal GIỮ của website', $o['password'] === 'MK-WEBSITE' && $o['access_token'] === 'TOKEN-WEBSITE' && $o['portal_password'] === 'MK-PORTAL-WEBSITE');
