@@ -37,6 +37,8 @@ final class TGS_Viettel_Invoice_Ketoan_Settings
         'sslVerify'        => 'verify_ssl',
         'templateCode'     => 'default_template_code',
         'invoiceSeries'    => 'default_invoice_series',
+        // [2026-12-02 11:45 AM Võ Hoàng] NT-BH-079 — ký hiệu hoá đơn bán buôn hiệu lực của chi nhánh (THUE03); dùng khi phiếu bán là Bán buôn
+        'invoiceSeriesWholesale' => 'wholesale_invoice_series',
         'paymentMethod'    => 'default_payment_method',
         'autoEnabled'      => 'auto_enabled',
         'autoMode'         => 'auto_mode',
