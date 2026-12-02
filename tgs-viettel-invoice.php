@@ -66,6 +66,10 @@ require_once TGS_VIETTEL_INVOICE_PLUGIN_DIR . 'includes/class-tgs-viettel-invoic
 // Hàm dịch vụ công khai cho POS (REST tgs_pos gọi thẳng) + kết quả chung cho handler AJAX — handler bắt buộc có.
 require_once TGS_VIETTEL_INVOICE_PLUGIN_DIR . 'includes/class-tgs-viettel-invoice-pos-service.php';
 
+// [2026-12-01 Võ Hoàng] NT-BH-078 — trang khách quét QR trên bill xem / tải PDF hoá đơn đã phát hành + nhận PDF qua email.
+require_once TGS_VIETTEL_INVOICE_PLUGIN_DIR . 'includes/class-tgs-viettel-invoice-self-lookup.php';
+TGS_Viettel_Invoice_Self_Lookup::init();
+
 class TGS_Viettel_Invoice_Plugin
 {
     const OPTION_SETTINGS = 'tgs_viettel_invoice_settings';
@@ -165,6 +169,12 @@ class TGS_Viettel_Invoice_Plugin
 
     private function current_user_can_use_pos()
     {
+        // [2026-12-01 Võ Hoàng] NT-BH-078: trang khách xem hoá đơn qua QR (không đăng nhập) — chỉ trong lời gọi đã kiểm mã đơn + tổng
+        // tiền của đúng phiếu đó (TGS_Viettel_Invoice_Self_Lookup::call), để dùng lại lõi xem PDF / gửi mail.
+        if (class_exists('TGS_Viettel_Invoice_Self_Lookup') && TGS_Viettel_Invoice_Self_Lookup::acting_sale() > 0) {
+            return true;
+        }
+
         if (!class_exists('TGS_POS_Permission')) {
             $permission_file = WP_PLUGIN_DIR . '/tgs_pos/includes/class-tgs-pos-permission.php';
             if (file_exists($permission_file)) {
