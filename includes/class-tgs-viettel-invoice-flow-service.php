@@ -28,6 +28,38 @@ class TGS_Viettel_Invoice_Flow_Service
         return TGS_Book_Close::is_locked($created) ? TGS_Book_Close::locked_message() : '';
     }
 
+    // [2026-12-05 08:40 AM Võ Hoàng] Lỗi 7 (kiểm 04/12): hoá đơn dùng ô "Gửi lên thuế" CHỤP LÚC BÁN (meta.send_tax do tgs_pos ghi
+    // từ OrderLine.sendTax), không đọc danh mục hiện tại — đổi danh mục giữa lúc bán và lúc gửi / gửi lại không làm dòng lên hoá
+    // đơn hay bị chặn sai. Đơn cũ chưa có ô chụp thì mới đọc danh mục (TGS_Item_Variant::sends_tax) (đóng góp)
+    /**
+     * Ô "Gửi lên thuế" chụp lúc bán trong local_ledger_item_meta. null = đơn cũ chưa chụp.
+     *
+     * @param string|array|null $meta_json
+     * @return bool|null
+     */
+    public static function meta_send_tax($meta_json)
+    {
+        $meta = is_array($meta_json) ? $meta_json : (is_string($meta_json) && $meta_json !== '' ? json_decode($meta_json, true) : null);
+        if (!is_array($meta) || !array_key_exists('send_tax', $meta) || $meta['send_tax'] === null || $meta['send_tax'] === '') {
+            return null;
+        }
+        return !empty($meta['send_tax']) && $meta['send_tax'] !== '0';
+    }
+
+    /**
+     * Dòng có gửi lên thuế không: ô chụp lúc bán trước, không có thì danh mục hiện tại.
+     *
+     * @param string            $sku
+     * @param bool|null         $snapshot meta_send_tax() của dòng (hoặc khoá send_tax của payload nguồn)
+     */
+    public static function line_sends_tax($sku, $snapshot = null)
+    {
+        if ($snapshot !== null) {
+            return (bool) $snapshot;
+        }
+        return class_exists('TGS_Item_Variant') ? TGS_Item_Variant::sends_tax((string) $sku) : true;
+    }
+
     /**
      * Thuế suất của một dòng — KHÔNG có giá trị mặc định.
      *
@@ -1405,6 +1437,8 @@ class TGS_Viettel_Invoice_Flow_Service
                  * là dòng dữ liệu hỏng, phải chặn trước khi phát hành.
                  */
                 'stored_tax_amount' => floatval($item['local_ledger_item_tax_amount'] ?? 0),
+                // [2026-12-05 08:40 AM Võ Hoàng] Ô "Gửi lên thuế" lúc bán (null = đơn cũ → đọc danh mục) (đóng góp)
+                'send_tax' => self::meta_send_tax($item['local_ledger_item_meta'] ?? ''),
                 /*
                  * CK% suy từ tiền chiết khấu — công thức (7). Không đọc hai cột
                  * `local_ledger_item_discount` / `..._discount_type`: chúng nằm
@@ -1518,7 +1552,7 @@ class TGS_Viettel_Invoice_Flow_Service
             }
 
             $countable_lines++;
-            if (!TGS_Item_Variant::sends_tax($item['sku'] ?? '')) {
+            if (!self::line_sends_tax($item['sku'] ?? '', $item['send_tax'] ?? null)) {
                 $promo_skus[] = (string) ($item['sku'] ?? '');
             }
         }

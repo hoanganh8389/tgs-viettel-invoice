@@ -1779,7 +1779,8 @@ class TGS_Viettel_Invoice_Plugin
 
             // Mặt hàng không gửi lên thuế (ô Gửi lên thuế, TGS_Item_Variant::sends_tax): hệ thống fill sẵn "loại bỏ"
             // khỏi hoá đơn thuế, khoá không cho tích lại.
-            $is_no_tax = !TGS_Item_Variant::sends_tax($sku);
+            // [2026-12-05 08:40 AM Võ Hoàng] Ô chụp lúc bán (meta.send_tax) trước, đơn cũ mới đọc danh mục — lỗi 7 kiểm 04/12 (đóng góp)
+            $is_no_tax = !TGS_Viettel_Invoice_Flow_Service::line_sends_tax($sku, TGS_Viettel_Invoice_Flow_Service::meta_send_tax($row['local_ledger_item_meta'] ?? ''));
 
             /*
              * ─── HIỆN THEO ĐVT NHỎ NHẤT (ĐVCB) — GIỐNG HỆT HOÁ ĐƠN SẼ GỬI ─────
@@ -1940,7 +1941,7 @@ class TGS_Viettel_Invoice_Plugin
             $rows = $wpdb->get_results(
                 $wpdb->prepare(
                     'SELECT i.local_ledger_item_id, i.local_product_name_id, i.quantity, i.price,
-                            i.local_ledger_item_gift_type' . $sku_sql . $unit_cols_sql . $danger_col_sql . '
+                            i.local_ledger_item_gift_type, i.local_ledger_item_meta' . $sku_sql . $unit_cols_sql . $danger_col_sql . '
                      FROM ' . TGS_TABLE_LOCAL_LEDGER_ITEM . ' i
                      WHERE i.local_ledger_item_id IN (' . $placeholders . ')
                      ORDER BY i.local_ledger_item_id ASC',
@@ -1970,7 +1971,8 @@ class TGS_Viettel_Invoice_Plugin
                      * (is_under24_promo_danger). Cả hai đều KHÔNG kéo lại bill
                      * chính ở màn review (một chiều) — cờ này chỉ để gắn nhãn.
                      */
-                    'is_no_tax' => !TGS_Item_Variant::sends_tax((string) ($row['local_product_sku'] ?? '')),
+                    // [2026-12-05 08:40 AM Võ Hoàng] ô "Gửi lên thuế" chụp lúc bán trước (đóng góp)
+                    'is_no_tax' => !TGS_Viettel_Invoice_Flow_Service::line_sends_tax((string) ($row['local_product_sku'] ?? ''), TGS_Viettel_Invoice_Flow_Service::meta_send_tax($row['local_ledger_item_meta'] ?? '')),
                     'is_under24_promo_danger' => intval($row['local_ledger_item_is_under24_promo_danger'] ?? 0) === 1,
                 ];
             }
@@ -2295,13 +2297,18 @@ class TGS_Viettel_Invoice_Plugin
             TGS_Viettel_Invoice_Flow_Service::save_invoice_buyer_to_sale($sale_ledger_id, $customer_override);
         }
 
-        $flow_result = $this->run_auto_issue_cqt_flow([
+        // [2026-12-05 08:40 AM Võ Hoàng] Máy bán gửi danh sách loại trừ (kể cả rỗng) thì dùng đúng nó; không gửi (cron / nút cũ) thì
+        // run_auto_issue_cqt_flow lấy lại danh sách của lần phát hành trước — không để dòng đã bỏ chọn lọt lên hoá đơn (lỗi 1) (đóng góp)
+        $retry_sale = [
             'sale_ledger_id' => $sale_ledger_id,
             'sale_code' => sanitize_text_field($latest['local_ledger_code'] ?? ''),
             'employee_id' => $created_by,
-            'excluded_item_ids' => $this->parse_excluded_item_ids_from_post($in),
             'customer_override' => $customer_override,
-        ], $settings, false);
+        ];
+        if (array_key_exists('excluded_item_ids', $in)) {
+            $retry_sale['excluded_item_ids'] = $this->parse_excluded_item_ids_from_post($in);
+        }
+        $flow_result = $this->run_auto_issue_cqt_flow($retry_sale, $settings, false);
 
         if (empty($flow_result['success'])) {
             return TGS_Viettel_Invoice_Pos_Service::fail([
@@ -4184,7 +4191,7 @@ class TGS_Viettel_Invoice_Plugin
         $placeholders = implode(',', array_fill(0, count($all_item_ids), '%d'));
         $items = $wpdb->get_results(
             $wpdb->prepare(
-                'SELECT i.local_ledger_item_id, i.local_product_name_id, i.local_ledger_item_gift_type'
+                'SELECT i.local_ledger_item_id, i.local_product_name_id, i.local_ledger_item_gift_type, i.local_ledger_item_meta'
                     . $global_id_sql . $sku_sql . '
                  FROM ' . TGS_TABLE_LOCAL_LEDGER_ITEM . ' i
                  WHERE i.local_ledger_item_id IN (' . $placeholders . ')',
@@ -4211,6 +4218,8 @@ class TGS_Viettel_Invoice_Plugin
             $item_info_map[$item_id] = [
                 'is_gift' => $is_gift,
                 'sku' => $sku,
+                // [2026-12-05 08:40 AM Võ Hoàng] ô "Gửi lên thuế" chụp lúc bán (null = đơn cũ) (đóng góp)
+                'send_tax' => TGS_Viettel_Invoice_Flow_Service::meta_send_tax($item['local_ledger_item_meta'] ?? ''),
             ];
             if (!$is_gift && $sku !== '') {
                 $main_skus[] = $sku;
@@ -4235,7 +4244,7 @@ class TGS_Viettel_Invoice_Plugin
                 }
                 $counted++;
                 $sku = (string) ($item_info['sku'] ?? '');
-                if (!TGS_Item_Variant::sends_tax($sku)) {
+                if (!TGS_Viettel_Invoice_Flow_Service::line_sends_tax($sku, $item_info['send_tax'] ?? null)) {
                     $promo_skus[] = $sku;
                 }
             }
@@ -4452,6 +4461,13 @@ class TGS_Viettel_Invoice_Plugin
 
             if ($sale_ledger_id <= 0) {
                 return TGS_Viettel_Invoice_Pos_Service::fail(['message' => 'Thiếu sale_ledger_id.']);
+            }
+
+            // [2026-12-05 08:40 AM Võ Hoàng] KHOÁ SỔ cả ở lần phát hành đầu (trước chỉ đường gửi lại có kiểm — mức thấp 12, kiểm 04/12):
+            // phiếu tạo trước-hoặc-bằng mốc khoá sổ thì không phát hành eVAT (đóng góp)
+            if (class_exists('TGS_Viettel_Invoice_Flow_Service')
+                && ($blk = TGS_Viettel_Invoice_Flow_Service::book_close_block($sale_ledger_id))) {
+                return TGS_Viettel_Invoice_Pos_Service::fail(['message' => $blk, 'step' => 'book_closed', 'book_closed' => true]);
             }
 
             if (!$this->flow_service) {
@@ -4804,6 +4820,37 @@ class TGS_Viettel_Invoice_Plugin
         return !empty($item_ids);
     }
 
+    /**
+     * [2026-12-05 08:40 AM Võ Hoàng] Dòng đã loại khỏi hoá đơn ở lần phát hành gần nhất của phiếu (đọc smart_source_payload
+     * đã lưu: dòng có is_under24_promo_danger). null = chưa có lần nào / không đọc được (đóng góp)
+     *
+     * @return int[]|null
+     */
+    private function excluded_ids_of_last_attempt($sale_ledger_id)
+    {
+        if (!defined('TGS_TABLE_LOCAL_VIETTEL_INVOICE') || intval($sale_ledger_id) <= 0) {
+            return null;
+        }
+        global $wpdb;
+        $raw = $wpdb->get_var($wpdb->prepare(
+            'SELECT smart_source_payload FROM ' . TGS_TABLE_LOCAL_VIETTEL_INVOICE . '
+             WHERE sale_ledger_id = %d AND smart_source_payload IS NOT NULL AND smart_source_payload <> \'\'
+             ORDER BY local_viettel_invoice_id DESC LIMIT 1',
+            intval($sale_ledger_id)
+        ));
+        $payload = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($payload) || !isset($payload['items']) || !is_array($payload['items'])) {
+            return null;
+        }
+        $ids = [];
+        foreach ($payload['items'] as $it) {
+            if (is_array($it) && !empty($it['is_under24_promo_danger']) && intval($it['ledger_item_id'] ?? 0) > 0) {
+                $ids[] = intval($it['ledger_item_id']);
+            }
+        }
+        return $ids;
+    }
+
     private function parse_excluded_item_ids_from_post(array $in)
     {
         $raw = sanitize_text_field($in['excluded_item_ids'] ?? '');
@@ -4943,9 +4990,21 @@ class TGS_Viettel_Invoice_Plugin
 
         // Áp dụng danh sách loại trừ trực tiếp từ frontend (source of truth).
         // Xoá hết flag danger trước, rồi set true chỉ cho item trong danh sách loại trừ.
-        $excluded_item_ids = isset($sale_data['excluded_item_ids']) && is_array($sale_data['excluded_item_ids'])
-            ? $sale_data['excluded_item_ids']
-            : [];
+        // [2026-12-05 08:40 AM Võ Hoàng] Không có khoá excluded_item_ids (gửi lại từ cron / trang quản trị / máy bán cũ) → dùng lại danh sách của
+        // lần phát hành trước (smart_source_payload); chưa có lần nào thì giữ cờ của dòng sổ — không xoá trắng (lỗi 1, kiểm 04/12) (đóng góp)
+        if (array_key_exists('excluded_item_ids', $sale_data) && is_array($sale_data['excluded_item_ids'])) {
+            $excluded_item_ids = $sale_data['excluded_item_ids'];
+        } else {
+            $excluded_item_ids = $this->excluded_ids_of_last_attempt($sale_ledger_id);
+            if ($excluded_item_ids === null) {
+                $excluded_item_ids = [];
+                foreach ($source_result['payload']['items'] as $src_item) {
+                    if (!empty($src_item['is_under24_promo_danger'])) {
+                        $excluded_item_ids[] = intval($src_item['ledger_item_id'] ?? 0);
+                    }
+                }
+            }
+        }
         $excluded_ids_map = [];
         foreach ($excluded_item_ids as $eid) {
             $eid = intval($eid);
